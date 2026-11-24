@@ -27,6 +27,8 @@ export const ManagerModal: React.FC<ManagerModalProps> = ({ isOpen, onClose, tod
   const [recoveryEmail, setRecoveryEmail] = useState('');
   const [resetCode, setResetCode] = useState('');
   const [newPin, setNewPin] = useState('');
+  const [saleId, setSaleId] = useState('');
+  const [subscription, setSubscription] = useState('');
   const [endpoint, setEndpoint] = useState(config.webAppUrl);
 
   const metrics = useMemo(() => {
@@ -85,6 +87,20 @@ export const ManagerModal: React.FC<ManagerModalProps> = ({ isOpen, onClose, tod
     } else setMessage(result.error || 'No se pudo procesar la recuperación.');
   };
 
+  const assignSubscription = async () => {
+    setBusy(true);
+    try {
+      const result = await request({ action: 'managerAssignSubscription', token, idVenta: saleId.trim(), numSuscripcion: subscription.trim() });
+      if (!result.success) { setMessage(result.error || 'No se pudo asignar la suscripción.'); return; }
+      setSaleId('');
+      setSubscription('');
+      setMessage('Suscripción asignada.');
+      await onRefresh();
+    } finally {
+      setBusy(false);
+    }
+  };
+
   const saveEndpoint = async () => {
     const candidate = endpoint.trim();
     setBusy(true); setMessage('');
@@ -117,6 +133,12 @@ export const ManagerModal: React.FC<ManagerModalProps> = ({ isOpen, onClose, tod
       </div> : <div className="overflow-y-auto p-5 space-y-6">
         <section><div className="mb-3 flex items-center gap-2"><BarChart3 className="h-4 w-4 text-emerald-400" /><h3 className="text-sm font-bold">Resumen comercial</h3></div>
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-4"><Metric label="Ventas del día" value={String(todaySales.length)} /><Metric label="Ventas del mes" value={String(metrics.monthSales.length)} /></div>
+        </section>
+        <section className="space-y-2 rounded-xl border border-slate-800 p-4">
+          <h3 className="text-sm font-bold">Asignar suscripción a una cantada</h3>
+          <label className="block text-xs">ID de la venta<input className="ml-2 rounded bg-slate-800 p-2" value={saleId} onChange={e => setSaleId(e.target.value)} /></label>
+          <label className="block text-xs">N° de suscripción<input className="ml-2 rounded bg-slate-800 p-2" value={subscription} onChange={e => setSubscription(e.target.value)} /></label>
+          <button disabled={busy || !saleId.trim() || !subscription.trim()} onClick={() => void assignSubscription()} className="rounded bg-emerald-700 px-3 py-2 text-xs disabled:opacity-50">Asignar suscripción</button>
         </section>
         <section className="grid gap-4 md:grid-cols-2"><MetricTable title="Ventas por supervisor" rows={metrics.supervisorRows} /><MetricTable title="Ventas por marca" rows={metrics.brandRows} /></section>
         <section className="rounded-xl border border-slate-800 bg-slate-950/50 p-4"><h3 className="mb-1 text-sm font-bold">Cambio de base de Google Sheets</h3><p className="mb-3 text-xs text-slate-400">Se prueba la nueva URL antes de activarla. Conservá el Apps Script anterior como puente para que todos los dispositivos reciban el cambio.</p><input value={endpoint} onChange={(e) => setEndpoint(e.target.value)} className="w-full rounded-lg border border-slate-700 bg-slate-950 p-2.5 text-xs" /><button onClick={() => void saveEndpoint()} disabled={busy || !endpoint} className="mt-3 flex items-center rounded-lg bg-emerald-600 px-3 py-2 text-xs font-bold hover:bg-emerald-500 disabled:opacity-50"><Save className="mr-1.5 h-3.5 w-3.5" />Validar y activar</button></section>

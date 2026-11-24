@@ -65,7 +65,8 @@ export type AutorizadorDescuento = (typeof AUTORIZADORES_DESCUENTO)[number];
 export interface VentaFormData {
   fecha: string; // AAAA-MM-DD
   cliente: string;
-  numSuscripcion: string; // PRIMARY KEY
+  idVenta?: string; // Ausente en históricos previos al contrato.
+  numSuscripcion: string;
   marca: MarcaAuto | '';
   vehiculo: string;
   modelo: string;

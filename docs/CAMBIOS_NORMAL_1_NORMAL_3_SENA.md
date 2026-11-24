@@ -58,3 +58,11 @@ Las ventas existentes con `Normal`, `Ultra` o modalidad vacía se leen tal como 
 ## Reversión
 
 Antes de pegar el nuevo código, conservar una copia del contenido actual del editor. Para volver atrás, reemplazar todo el contenido del editor con el respaldo literal `docs/backups/Codigo.gs.activo.2026-11-12.gs` y, en **Implementar > Administrar implementaciones**, editar la misma Web App y crear una nueva versión con ese código. La URL se conserva al editar la implementación existente.
+
+## Contrato local para ventas cantadas (REV-11)
+
+El formulario conserva un UUID por alta y sus reintentos. Gerencia puede asignar la suscripción utilizando el ID visible en el historial del dispositivo. La acción verifica la sesión y cambia únicamente la celda de suscripción bajo bloqueo.
+
+El backend de NAVE.Plan deberá solicitar la exportación mediante POST con un cuerpo JSON con action igual a exportIdVentas y token igual al secreto compartido. Apps Script lo compara con la propiedad NAVE_VENTAS_EXPORT_TOKEN. Esta intervención no configura credenciales. La respuesta contiene status success, data.idVentas con las columnas comerciales y data.filasSinId con números de fila observados durante esa lectura.
+
+Para conciliar históricos, una persona autorizada debe revisar las filas señaladas en una copia privada, comprobar fecha, vendedor, equipo, cliente y suscripción si existe, y resolver ambigüedades antes de aprobar una correspondencia. El número de fila es sólo una referencia temporal. Antes de cualquier escritura futura se debe releer la identidad de cada fila y comprobar que el ID siga vacío. Tras la asignación autorizada, verificar unicidad y repetir la exportación. Los históricos pendientes conservan ID Venta nulo y se excluyen de la ingesta operativa.

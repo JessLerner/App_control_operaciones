@@ -140,9 +140,10 @@ function numberValue(value: unknown): number | '' {
 
 function mapRemoteSale(raw: Record<string, unknown>): VentaRecord | null {
   const numSuscripcion = String(raw.numSuscripcion || '').trim();
-  if (!numSuscripcion) return null;
+  const idVenta = String(raw.idVenta || '').trim();
+  if (!numSuscripcion && !idVenta) return null;
   return {
-    fecha: String(raw.fecha || ''), cliente: String(raw.cliente || ''), numSuscripcion,
+    idVenta, fecha: String(raw.fecha || ''), cliente: String(raw.cliente || ''), numSuscripcion,
     marca: String(raw.marca || '') as VentaRecord['marca'], vehiculo: String(raw.vehiculo || ''), modelo: String(raw.modelo || ''),
     tipoPlan: String(raw.tipoPlan || ''),
     // No se normalizan registros existentes: "Normal", "Ultra" y vacío siguen visibles.
@@ -161,14 +162,13 @@ function mapRemoteSale(raw: Record<string, unknown>): VentaRecord | null {
 }
 
 export function mergeRemoteSales(remoteSales: Array<Record<string, unknown>>): VentaRecord[] {
-  const localByKey = new Map(getSalesHistory().map((sale) => [subscriptionKey(sale.numSuscripcion), sale]));
+  const localByKey = new Map(getSalesHistory().map((sale) => [sale.idVenta || subscriptionKey(sale.numSuscripcion), sale]));
   const merged = remoteSales.map(mapRemoteSale).filter((sale): sale is VentaRecord => sale !== null).map((remote) => {
-    const local = localByKey.get(subscriptionKey(remote.numSuscripcion));
-    localByKey.delete(subscriptionKey(remote.numSuscripcion));
-    return local?.syncStatus === 'pending' ? local : remote;
+    localByKey.delete(remote.idVenta || subscriptionKey(remote.numSuscripcion));
+    return remote;
   });
   // Las cargas aún no confirmadas no se pierden aunque el dispositivo esté sin conexión.
-  for (const local of localByKey.values()) if (local.syncStatus !== 'synced') merged.push(local);
+  for (const local of localByKey.values()) if (local.syncStatus !== 'synced' || !local.numSuscripcion) merged.push(local);
   merged.sort((a, b) => b.timestamp - a.timestamp);
   saveSalesHistory(merged);
   return merged;
@@ -290,7 +290,7 @@ export async function verifySubscriptionInRemoteSheets(numSuscripcion: string): 
       if (exists) {
         // Asegurar que el registro local refleje 'synced'
         const history = getSalesHistory().map((item) =>
-          item.numSuscripcion.trim().toLowerCase() === cleanNum
+          !item.idVenta && item.numSuscripcion.trim().toLowerCase() === cleanNum
             ? { ...item, syncStatus: 'synced' as const, errorMessage: undefined }
             : item
         );
@@ -316,7 +316,11 @@ export async function submitVentaRecord(
   const config = getStoredConfig();
 
   // Validación de duplicados si no es reintento de sincronización del mismo ítem
-  if (!isRetry && checkSubscriptionExists(numSuscripcion)) {
+  const sameSale = (item: VentaRecord) => formData.idVenta
+    ? item.idVenta === formData.idVenta
+    : item.numSuscripcion === numSuscripcion;
+  const alreadyQueued = formData.idVenta && getSalesHistory().some(item => sameSale(item) && item.numSuscripcion === numSuscripcion);
+  if (!isRetry && !alreadyQueued && checkSubscriptionExists(numSuscripcion)) {
     return {
       success: false,
       numSuscripcion,
@@ -334,7 +338,7 @@ export async function submitVentaRecord(
 
   // Guardar primero localmente en el dispositivo
   const history = getSalesHistory();
-  const existingIndex = history.findIndex((h) => h.numSuscripcion === numSuscripcion);
+  const existingIndex = history.findIndex(sameSale);
   if (existingIndex >= 0) {
     history[existingIndex] = { ...record, syncStatus: history[existingIndex].syncStatus };
   } else {
@@ -347,7 +351,7 @@ export async function submitVentaRecord(
     // Agregar al listado de suscripciones conocidas localmente
     const refData = getStoredReferenceData();
     const updatedSubs = new Set(refData.suscripcionesExistentes || []);
-    updatedSubs.add(numSuscripcion);
+    if (numSuscripcion) updatedSubs.add(numSuscripcion);
     refData.suscripcionesExistentes = Array.from(updatedSubs);
     saveStoredReferenceData(refData);
 
@@ -378,6 +382,7 @@ export async function submitVentaRecord(
         : '';
 
     const payload = {
+      idVenta: record.idVenta,
       numSuscripcion: record.numSuscripcion,
       fecha: record.fecha,
       cliente: record.cliente,
@@ -420,7 +425,7 @@ export async function submitVentaRecord(
     clearTimeout(timeoutId);
 
     const text = await res.text();
-    let json: { status?: string; message?: string } = {};
+    let json: { status?: string; idVenta?: string; message?: string } = {};
     try {
       json = JSON.parse(text);
     } catch {
@@ -429,11 +434,11 @@ export async function submitVentaRecord(
     }
 
     // Solo una confirmación explícita del backend permite marcar la venta como sincronizada.
-    if (res.ok && json.status === 'success') {
+    if (res.ok && json.status === 'success' && (!record.idVenta || record.idVenta === json.idVenta)) {
       record.syncStatus = 'synced';
       record.errorMessage = undefined;
       const updatedHistory = getSalesHistory().map((item) =>
-        item.numSuscripcion === numSuscripcion
+        sameSale(item)
           ? { ...item, syncStatus: 'synced' as const, errorMessage: undefined }
           : item
       );
@@ -442,7 +447,7 @@ export async function submitVentaRecord(
       // Agregar a suscripciones conocidas de referencia
       const refData = getStoredReferenceData();
       const updatedSubs = new Set(refData.suscripcionesExistentes || []);
-      updatedSubs.add(numSuscripcion);
+      if (numSuscripcion) updatedSubs.add(numSuscripcion);
       refData.suscripcionesExistentes = Array.from(updatedSubs);
       saveStoredReferenceData(refData);
 
@@ -454,7 +459,7 @@ export async function submitVentaRecord(
       };
     } else {
       // Ante una respuesta ambigua o de error, comprobar el origen antes de dejarla pendiente.
-      const isActuallyInSheet = await verifySubscriptionInRemoteSheets(numSuscripcion);
+      const isActuallyInSheet = !record.idVenta && await verifySubscriptionInRemoteSheets(numSuscripcion);
       if (isActuallyInSheet) {
         return {
           success: true,
@@ -467,7 +472,7 @@ export async function submitVentaRecord(
       record.syncStatus = 'pending';
       record.errorMessage = json.message;
       const updatedHistory = getSalesHistory().map((item) =>
-        item.numSuscripcion === numSuscripcion
+        sameSale(item)
           ? { ...item, syncStatus: 'pending' as const, errorMessage: json.message }
           : item
       );
@@ -485,7 +490,7 @@ export async function submitVentaRecord(
     console.warn('Error en la llamada directa a Google Sheets, verificando estado remoto:', errorMsg);
 
     // Verificación de respaldo: comprobar si la Primary Key sí quedó asentada en Google Sheets
-    const isActuallyInSheet = await verifySubscriptionInRemoteSheets(numSuscripcion);
+    const isActuallyInSheet = !record.idVenta && await verifySubscriptionInRemoteSheets(numSuscripcion);
     if (isActuallyInSheet) {
       return {
         success: true,
@@ -496,7 +501,7 @@ export async function submitVentaRecord(
     }
 
     const updatedHistory = getSalesHistory().map((item) =>
-      item.numSuscripcion === numSuscripcion
+      sameSale(item)
         ? { ...item, syncStatus: 'pending' as const, errorMessage: errorMsg }
         : item
     );
@@ -534,7 +539,7 @@ export async function syncPendingSales(): Promise<{ total: number; synced: numbe
         );
 
         history = history.map((item) => {
-          if (item.syncStatus !== 'synced' && remoteSubs.has(item.numSuscripcion.trim().toLowerCase())) {
+          if (!item.idVenta && item.syncStatus !== 'synced' && remoteSubs.has(item.numSuscripcion.trim().toLowerCase())) {
             return { ...item, syncStatus: 'synced' as const, errorMessage: undefined };
           }
           return item;
@@ -570,7 +575,7 @@ export async function syncPendingSales(): Promise<{ total: number; synced: numbe
           refFinal.data.suscripcionesExistentes.map((s) => String(s).trim().toLowerCase())
         );
         history = getSalesHistory().map((item) => {
-          if (item.syncStatus !== 'synced' && remoteSubs.has(item.numSuscripcion.trim().toLowerCase())) {
+          if (!item.idVenta && item.syncStatus !== 'synced' && remoteSubs.has(item.numSuscripcion.trim().toLowerCase())) {
             return { ...item, syncStatus: 'synced' as const, errorMessage: undefined };
           }
           return item;

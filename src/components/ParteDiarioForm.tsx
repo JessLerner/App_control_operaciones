@@ -63,6 +63,7 @@ export const ParteDiarioForm: React.FC<ParteDiarioFormProps> = ({
   initialValues,
 }) => {
   // Form State
+  const [idVenta] = useState(() => crypto.randomUUID());
   const [fecha, setFecha] = useState<string>(initialValues?.fecha || getTodayDateString());
   const [cliente, setCliente] = useState<string>(initialValues?.cliente || '');
   const [numSuscripcion, setNumSuscripcion] = useState<string>(initialValues?.numSuscripcion || '');
@@ -347,9 +348,7 @@ export const ParteDiarioForm: React.FC<ParteDiarioFormProps> = ({
     if (!cliente.trim()) errors.push('Cliente');
     
     // N° Suscripción (Primary Key)
-    if (!numSuscripcion.trim()) {
-      errors.push('N° Suscripción');
-    } else if (isDuplicateSubscription) {
+    if (isDuplicateSubscription) {
       errors.push('N° Suscripción ya registrado');
     }
 
@@ -451,6 +450,7 @@ export const ParteDiarioForm: React.FC<ParteDiarioFormProps> = ({
       typeof sobrepauta === 'number' ? sobrepauta : finalMontoCobrado - resolvedCtaFabrica;
 
     const payload: VentaFormData = {
+      idVenta,
       fecha,
       cliente: cliente.trim(),
       numSuscripcion: numSuscripcion.trim(),
@@ -540,10 +540,10 @@ export const ParteDiarioForm: React.FC<ParteDiarioFormProps> = ({
             <label className="block text-xs font-semibold text-slate-300 mb-1.5 flex items-center justify-between">
               <span className="flex items-center gap-1.5">
                 <Hash className="h-3.5 w-3.5 text-emerald-400" />
-                3. N° Suscripción (Primary Key) *
+                3. N° Suscripción
               </span>
               <span className="text-[10px] text-emerald-400 bg-emerald-500/10 px-1.5 py-0.5 rounded border border-emerald-500/20">
-                Clave Única
+                Opcional
               </span>
             </label>
             <input
@@ -556,11 +556,9 @@ export const ParteDiarioForm: React.FC<ParteDiarioFormProps> = ({
               className={`w-full rounded-xl border px-3.5 py-2.5 text-sm font-mono text-white placeholder-slate-500 focus:outline-none focus:ring-1 transition ${
                 isDuplicateSubscription
                   ? 'border-red-500 bg-red-950/30 text-red-200 focus:border-red-500 focus:ring-red-500'
-                  : touched.numSuscripcion && !numSuscripcion.trim()
-                  ? 'border-red-500 bg-red-950/20 focus:border-red-500 focus:ring-red-500'
+
                   : 'border-slate-700 bg-slate-800/90 focus:border-emerald-500 focus:ring-emerald-500'
               }`}
-              required
             />
             {isDuplicateSubscription && (
               <p className="mt-1 flex items-center gap-1 text-[11px] font-semibold text-red-400">

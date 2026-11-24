@@ -277,13 +277,13 @@ export const RecentSalesDrawer: React.FC<RecentSalesDrawerProps> = ({
           ) : (
             sales.map((sale) => (
               <div
-                key={sale.numSuscripcion}
+                key={sale.idVenta || sale.numSuscripcion}
                 className="rounded-xl border border-slate-800 bg-slate-950/60 p-3.5 text-xs space-y-2 hover:border-slate-700 transition"
               >
                 <div className="flex items-center justify-between">
                   <span className="font-mono font-bold text-emerald-400 flex items-center gap-1">
                     <Hash className="h-3.5 w-3.5" />
-                    {sale.numSuscripcion}
+                    {sale.numSuscripcion || 'Suscripción pendiente'}
                   </span>
                   <span
                     className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${
@@ -296,6 +296,7 @@ export const RecentSalesDrawer: React.FC<RecentSalesDrawerProps> = ({
                   </span>
                 </div>
 
+                {!sale.numSuscripcion && sale.idVenta && <p className="select-all text-slate-400">ID de venta · {sale.idVenta}</p>}
                 <div className="font-semibold text-white text-sm">
                   {sale.cliente}
                 </div>

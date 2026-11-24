@@ -47,7 +47,7 @@ export const SuccessModal: React.FC<SuccessModalProps> = ({
     const cotizSug = Number(data.cotizacionSugerida !== undefined && data.cotizacionSugerida !== '' ? data.cotizacionSugerida : (data.valorInfoauto ? Math.round(Number(data.valorInfoauto) * 0.7) : 0));
 
     return `📋 *PARTE DIARIO DE VENTA REGISTRADO*
-🔢 *N° Suscripción (Clave):* ${data.numSuscripcion}
+🔢 *N° Suscripción:* ${data.numSuscripcion || 'Pendiente'}
 📅 *Fecha:* ${formatDateLegible(data.fecha)}
 👤 *Cliente:* ${data.cliente}
 🚗 *Vehículo:* ${data.marca} ${data.modelo}
@@ -111,7 +111,7 @@ export const SuccessModal: React.FC<SuccessModalProps> = ({
             <div className="flex items-center gap-1.5">
               <Hash className="h-3.5 w-3.5 text-emerald-400" />
               <span className="text-slate-400 font-sans">Suscripción:</span>
-              <span className="text-white text-sm font-mono">{numSuscripcion || data.numSuscripcion}</span>
+              <span className="text-white text-sm font-mono">{numSuscripcion || data.numSuscripcion || 'Pendiente'}</span>
             </div>
             <span
               className={`inline-flex items-center gap-1 rounded-full px-2.5 py-0.5 text-[10px] font-semibold ${
@@ -140,7 +140,7 @@ export const SuccessModal: React.FC<SuccessModalProps> = ({
           </div>
           <div className="flex justify-between py-1 border-b border-slate-800/80">
             <span className="text-slate-400">N° Suscripción:</span>
-            <span className="font-mono font-semibold text-white">{data.numSuscripcion}</span>
+            <span className="font-mono font-semibold text-white">{data.numSuscripcion || 'Pendiente'}</span>
           </div>
           <div className="flex justify-between py-1 border-b border-slate-800/80">
             <span className="text-slate-400">Vehículo & Plan:</span>
