@@ -1,18 +1,13 @@
 import assert from 'node:assert/strict';
 import vm from 'node:vm';
 import { readFileSync } from 'node:fs';
-import { execFileSync } from 'node:child_process';
-import { stripTypeScriptTypes } from 'node:module';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 const nave = process.argv[2];
-assert.ok(nave, 'Indicar el checkout de NAVE.Plan con d9eb234.');
-function importerSource(file) {
-  return execFileSync('git', ['-C', nave, 'show', 'd9eb234:supabase/functions/sync-app-control-sales/' + file], { encoding: 'utf8' });
-}
-const utils = importerSource('sales-utils.ts').replace(/^export /gm, '');
-const envelope = importerSource('index.ts').match(/function salesRows\([\s\S]*?\n}/)[0];
-const importer = vm.createContext({});
-vm.runInContext(stripTypeScriptTypes(utils + '\n' + envelope), importer);
+assert.ok(nave, 'Indicar el worktree de NAVE.Plan con el consumidor de ID Ventas.');
+const consumer = pathToFileURL(resolve(nave, 'supabase/functions/sync-app-control-sales/export.ts'));
+const { prepare, readExport, source } = await import(consumer.href);
 
 let writes = 0;
 const ctx = vm.createContext({
@@ -48,17 +43,36 @@ rows.push(rows[2].map((cell,i) => rows[0][i] === 'ID Venta' ? '' : cell));
 const before = writes;
 const request = {action:'exportIdVentas',token:'fixture'};
 assert.equal(post({...request,token:'wrong'}).status,'error');
-const result = post(request);
-const sales = importer.salesRows(result);
-assert.equal(sales.length,3);
-assert.deepEqual(Array.from(result.data.filasSinId),[4]);
-for (const [index, expected] of [first,second].entries()) {
-  const parsed = importer.parseSale(sales[index]).sale;
-  assert.equal(parsed.sourceId,expected.idVenta);
-  assert.equal(parsed.subscriptionNumber,expected.numSuscripcion || null);
-  assert.equal(parsed.operationDate,first.fecha);
+const endpoint = 'https://script.google.com/macros/s/fixture/exec';
+const redirect = 'https://script.googleusercontent.com/macros/echo';
+const fetchExport = async (url, options) => {
+  if (String(url) === endpoint) {
+    assert.equal(options.method, 'POST');
+    assert.deepEqual(JSON.parse(options.body), request);
+    return new Response(null, { status: 302, headers: { location: redirect } });
+  }
+  assert.equal(String(url), redirect);
+  assert.equal(options.body, undefined);
+  assert.equal(options.headers, undefined);
+  return Response.json(post(request));
+};
+const read = async () => {
+  const { rows, legacy } = await readExport(endpoint, request.token, fetchExport);
+  return prepare(rows, legacy);
+};
+const collision = await read();
+assert.deepEqual(collision[1], { id: second.idVenta, code: 'ambiguous_subscription' });
+rows[3][rows[0].indexOf('N° Suscripción')] = 'SX-HISTORICA';
+const entries = await read();
+assert.equal(entries.length, 3);
+for (const [index, expected] of [first, second].entries()) {
+  const { id, sale } = entries[index];
+  assert.equal(id, expected.idVenta);
+  assert.equal(sale.sourceKey, source + ':' + expected.idVenta);
+  assert.equal(sale.subscriptionNumber, expected.numSuscripcion || null);
+  assert.equal(sale.operationDate, first.fecha);
 }
-assert.equal(importer.parseSale(sales[2]).issue.code,'missing_external_sale_id');
+assert.deepEqual(entries[2], { code: 'historical_missing_id', sheetRow: 4 });
 assert.equal(writes,before);
 const assign = {action:'managerAssignSubscription',token:'manager-fixture',idVenta:first.idVenta,numSuscripcion:'SX-1'};
 assert.equal(post({...assign,token:'invalid'}).status,'error');
@@ -69,5 +83,9 @@ assert.equal(post(first).numSuscripcion,'SX-1');
 assert.equal(writes,before+1);
 assert.equal(post(request).data.idVentas[0]['ID Venta'],first.idVenta);
 assert.equal(rows.length,4);
-console.log('Altas, reintentos, asignación, históricos, exportación sin escrituras y parser real d9eb234: OK');
+const updated = await read();
+assert.equal(updated[0].sale.sourceKey, entries[0].sale.sourceKey);
+assert.equal(updated[0].sale.operationDate, entries[0].sale.operationDate);
+assert.equal(updated[0].sale.subscriptionNumber, 'SX-1');
+console.log('Apps Script versionado → POST privado → consumidor NAVE.Plan: identidad, colisión e históricos verificados.');
 
