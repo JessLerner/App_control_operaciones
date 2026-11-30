@@ -15,7 +15,7 @@ const HEADERS = [
   'Normal/Ultra', 'Seña o Completa', 'Autorizó Descuento', 'Valor Cuota #1', 'Monto Cobrado',
   'Cta. Fábrica', 'Sobrepauta', 'valor del auto', '¿Entrega Usado?', 'Modelo Usado',
   'Año Usado', 'Valor Infoauto', 'Valor Toma', 'Cotización Sugerida',
-  'Debito Automatico', 'Equipo de Venta', 'Vendedor', 'Origen del Dato'
+  'Debito Automatico', 'Equipo de Venta', 'Vendedor', 'Origen del Dato', 'ID Venta'
 ];
 
 function jsonResponse(payload) {
@@ -74,21 +74,21 @@ function ensureDestinationSheet(ss) {
   return { sheet: sheet, headers: headers };
 }
 
-function getUsadoPricing(ss) {
+function getUsadoPricing(ss, readOnly) {
   let sheet = ss.getSheetByName(SHEETS.CONFIG);
-  if (!sheet) sheet = ss.insertSheet(SHEETS.CONFIG);
+  if (!sheet && !readOnly) sheet = ss.insertSheet(SHEETS.CONFIG);
   const defaults = [
     ['Clave', 'Valor', 'Descripción'],
     ['anio_corte_usado', 2016, 'Año incluido en el descuento de vehículos más antiguos'],
     ['descuento_hasta_anio_corte', 0.30, 'Descuento para año menor o igual al corte'],
     ['descuento_desde_anio_corte', 0.25, 'Descuento para año posterior al corte']
   ];
-  if (sheet.getLastRow() === 0 || !String(sheet.getRange(1, 1).getValue()).trim()) {
+  if (!readOnly && (sheet.getLastRow() === 0 || !String(sheet.getRange(1, 1).getValue()).trim())) {
     sheet.getRange(1, 1, defaults.length, 3).setValues(defaults);
     sheet.getRange(2, 2).setNumberFormat('0');
     sheet.getRange(3, 2, 2, 1).setNumberFormat('0%');
   }
-  const values = sheet.getDataRange().getValues();
+  const values = sheet ? sheet.getDataRange().getValues() : [];
   const settings = {};
   for (let row = 1; row < values.length; row++) settings[String(values[row][0] || '').trim()] = values[row][1];
   return {
@@ -204,6 +204,7 @@ function getOrigenes(ss) {
 function fieldForHeader(header) {
   const value = key(header);
 
+  if (value === 'id venta') return 'idVenta';
   if (value === 'debito automatico') return 'debitoAutomatico';
 
   if (value.indexOf('suscrip') >= 0) return 'numSuscripcion';
@@ -284,15 +285,43 @@ function columnLetter(columnNumber) {
   return result;
 }
 
+// Lectura exclusiva para la integración. Nunca inicializa ni repara la hoja.
+function exportIdVentas(ss) {
+  const sheet = ss.getSheetByName(SHEETS.DESTINO);
+  if (!sheet) throw new Error('Falta la hoja ID Ventas.');
+  const values = sheet.getDataRange().getValues();
+  const headers = values.shift();
+  const fields = ['ID Venta', 'Fecha', 'Cliente', 'Marca', 'Modelo', 'Tipo de Plan',
+    'Equipo de Venta', 'Vendedor', 'N° Suscripción', 'Valor Cuota #1', 'Monto Cobrado',
+    'Cta. Fábrica', '¿Entrega Usado?', 'Modelo Usado', 'Año Usado', 'Valor Infoauto',
+    'Valor Toma', 'Origen del Dato'];
+  const columns = fields.map(function(field) { return headerIndex(headers, [field]); });
+  const idVentas = [];
+  const filasSinId = [];
+  values.forEach(function(row, index) {
+    if (!row.some(function(value) { return value !== ''; })) return;
+    const sale = {};
+    fields.forEach(function(field, i) {
+      const value = row[columns[i]];
+      sale[field] = value == null || value === '' ? null : field === 'Fecha' ? dateValue(value) : value;
+    });
+    if (!sale['ID Venta']) filasSinId.push(index + 2);
+    idVentas.push(sale);
+  });
+  return { idVentas: idVentas, filasSinId: filasSinId };
+}
+
 function doGet() {
   try {
     const ss = SpreadsheetApp.getActiveSpreadsheet();
-    const destination = ensureDestinationSheet(ss);
-    const ventas = getVentas(destination);
+    const sheet = ss.getSheetByName(SHEETS.DESTINO);
+    const ventas = sheet && sheet.getLastRow() > 1
+      ? getVentas({ sheet: sheet, headers: sheet.getRange(1, 1, 1, sheet.getLastColumn()).getValues()[0] })
+      : [];
     return jsonResponse({ status: 'success', data: {
       modelosYPrecios: getModelos(ss), equiposDeVenta: getEquipos(ss), origenesDatos: getOrigenes(ss),
       suscripcionesExistentes: ventas.map(function(sale) { return String(sale.numSuscripcion).trim(); }),
-      ventas: ventas, usadoPricing: getUsadoPricing(ss), lastUpdated: new Date().toISOString()
+      ventas: ventas, usadoPricing: getUsadoPricing(ss, true), lastUpdated: new Date().toISOString()
     }});
   } catch (error) { return jsonResponse({ status: 'error', message: String(error) }); }
 }
@@ -341,6 +370,25 @@ function managerAction(ss, body) {
     return { reset: 'true' };
   }
   if (!managerSession(body.token)) throw new Error('La sesión de Gerencia venció. Ingresá nuevamente.');
+  if (action === 'managerAssignSubscription') {
+    const sheet = ss.getSheetByName(SHEETS.DESTINO);
+    const rows = sheet.getDataRange().getValues();
+    const headers = rows.shift();
+    const id = headerIndex(headers, ['ID Venta']);
+    const sx = headerIndex(headers, ['N° Suscripción']);
+    const subscription = String(body.numSuscripcion || '').trim();
+    if (!body.idVenta || !subscription || /^[=+@-]/.test(subscription) || id < 0 || sx < 0) throw new Error('Asignación inválida.');
+    const matches = rows.filter(function(row) { return key(row[id]) === key(body.idVenta); });
+    if (matches.length !== 1) throw new Error('Venta no identificada.');
+    const target = matches[0];
+    if (rows.some(function(row) { return row !== target && key(row[sx]) === key(subscription); })) throw new Error('Suscripción duplicada.');
+    if (target[sx] && key(target[sx]) !== key(subscription)) throw new Error('La venta ya tiene suscripción.');
+    if (!target[sx]) {
+      sheet.getRange(rows.indexOf(target) + 2, sx + 1).setValue(subscription);
+      SpreadsheetApp.flush();
+    }
+    return { idVenta: target[id], numSuscripcion: subscription };
+  }
   if (action === 'setActiveWebAppUrl') {
     const url = String(body.webAppUrl || '').trim();
     if (!/^https:\/\/script\.google\.com\/macros\/s\/.+\/exec/.test(url)) throw new Error('La URL debe ser una implementación pública de Google Apps Script.');    const config = ss.getSheetByName(SHEETS.CONFIG) || ss.insertSheet(SHEETS.CONFIG);
@@ -376,12 +424,16 @@ function doPost(e) {
 
     const numSuscripcion = String(body.numSuscripcion || '').trim();
 
-    if (!numSuscripcion) {
-      return jsonResponse({
-        status: 'error',
-        message: 'El N° de Suscripción es obligatorio.'
-      });
+    if (body.action === 'exportIdVentas') {
+      const secret = PropertiesService.getScriptProperties().getProperty('NAVE_VENTAS_EXPORT_TOKEN');
+      if (!secret || body.token !== secret) throw new Error('Acceso denegado.');
+      return jsonResponse({ status: 'success', data: exportIdVentas(ss) });
     }
+    const idVenta = String(body.idVenta || '').trim().toLowerCase();
+    if (idVenta && !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(idVenta)) {
+      throw new Error('ID Venta inválido.');
+    }
+    if (!idVenta && !numSuscripcion) throw new Error('Se requiere ID Venta.');
 
     if (['normal_1', 'normal_3', 'ultra'].indexOf(body.modalidadCuota) < 0) {
       return jsonResponse({ status: 'error', message: 'Indicá normal_1, normal_3 o ultra.' });
@@ -401,19 +453,22 @@ function doPost(e) {
     const destination = ensureDestinationSheet(ss);
     const subscriptionColumn = headerIndex(destination.headers, ['N° Suscripción']) + 1;
 
-    if (destination.sheet.getLastRow() > 1) {
-      const existing = destination.sheet
-        .getRange(2, subscriptionColumn, destination.sheet.getLastRow() - 1, 1)
-        .getValues();
-
-      if (existing.some(function(row) {
-        return key(row[0]) === key(numSuscripcion);
-      })) {
-        return jsonResponse({
-          status: 'error',
-          message: 'El N° de Suscripción ' + numSuscripcion + ' ya existe en la base de datos.'
-        });
-      }
+    const rows = destination.sheet.getDataRange().getValues().slice(1);
+    const identityColumn = headerIndex(destination.headers, ['ID Venta']);
+    const matches = idVenta ? rows.filter(function(row) { return key(row[identityColumn]) === idVenta; }) : [];
+    if (matches.length > 1) throw new Error('Identidad ambigua.');
+    if (matches.length) {
+      const existing = matches[0];
+      if (['Cliente', 'Fecha', 'Marca', 'Equipo de Venta', 'Vendedor'].some(function(header) {
+        const value = existing[headerIndex(destination.headers, [header])];
+        return key(header === 'Fecha' ? dateValue(value) : value) !== key(body[fieldForHeader(header)]);
+      })) throw new Error('Conflicto de identidad.');
+      const stored = String(existing[subscriptionColumn - 1] || '').trim();
+      if (numSuscripcion && key(stored) !== key(numSuscripcion)) throw new Error('Usá la asignación de Gerencia.');
+      return jsonResponse({ status: 'success', idVenta: idVenta, numSuscripcion: stored });
+    }
+    if (numSuscripcion && rows.some(function(row) { return key(row[subscriptionColumn - 1]) === key(numSuscripcion); })) {
+      throw new Error('La suscripción ya existe.');
     }
 
     const pricing = getUsadoPricing(ss);
@@ -435,6 +490,7 @@ function doPost(e) {
     );
 
     const payload = Object.assign({}, body, {
+      idVenta: idVenta || Utilities.getUuid(),
       numSuscripcion: numSuscripcion,
       debitoAutomatico: body.debitoAutomatico,
       ctaFabrica: cuotaFabrica,
@@ -455,8 +511,8 @@ function doPost(e) {
       return field ? (payload[field] === undefined ? '' : payload[field]) : '';
       });
 
-    destination.sheet.appendRow(row);
-    const insertedRow = destination.sheet.getLastRow();
+    const insertedRow = destination.sheet.getLastRow() + 1;
+
     const remainingColumn = headerIndex(destination.headers, ['Monto Restante seña']) + 1;
     if (remainingColumn > 0) {
       if (body.senaOCompleta === 'Seña') {
@@ -465,16 +521,19 @@ function doPost(e) {
         if (chargedColumn < 1 || referenceColumn < 1) {
           throw new Error('Faltan encabezados para calcular Monto Restante seña.');
         }
-        destination.sheet.getRange(insertedRow, remainingColumn).setFormula(
+        row[remainingColumn - 1] = (
           '=' + columnLetter(chargedColumn) + insertedRow + '-' + columnLetter(referenceColumn) + insertedRow
         );
       } else {
-        destination.sheet.getRange(insertedRow, remainingColumn).setValue(0);
+        row[remainingColumn - 1] = 0;
       }
     }
 
+    destination.sheet.appendRow(row);
+    SpreadsheetApp.flush();
     return jsonResponse({
       status: 'success',
+      idVenta: payload.idVenta,
       numSuscripcion: numSuscripcion,
       message: 'Venta registrada en Google Sheets.'
     });
@@ -941,5 +1000,71 @@ function completarValorAutoFila(fila) {
 
   if (resultado.estado === "OK") {
     hoja.getRange(fila, valorAutoColumn).setValue(resultado.precio);
+  }
+}
+
+// Operator-only UUID backfill. It is deliberately absent from doPost/doGet.
+// The caller supplies the original, approved manifest from private storage.
+function bindHistoricalSaleUuids(ss, manifest, preview) {
+  if (!manifest || manifest.spreadsheetId !== ss.getId() || !Array.isArray(manifest.rows) ||
+      !manifest.rows.length || typeof preview !== 'boolean') throw new Error('Lote histórico inválido.');
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const sheet = ss.getSheetByName(SHEETS.DESTINO);
+    if (!sheet) throw new Error('Falta la hoja ID Ventas.');
+    const grid = sheet.getDataRange().getValues();
+    const headers = grid.shift();
+    const columns = ['Fecha', 'N° Suscripción', 'Vendedor', 'Equipo de Venta', 'ID Venta'].map(function(name) {
+      if (headers.filter(function(header) { return key(header) === key(name); }).length > 1) {
+        throw new Error('Encabezado histórico ambiguo.');
+      }
+      return headerIndex(headers, [name]);
+    });
+    const [date, subscription, seller, team, existingId] = columns;
+    if (columns.slice(0, 4).some(function(column) { return column < 0; })) throw new Error('Faltan columnas del corte.');
+    const identityColumn = existingId < 0 ? headers.length : existingId;
+    const normalizeId = function(value) { return String(value || '').trim().toLowerCase(); };
+    const existing = new Map();
+    grid.forEach(function(row, index) {
+      const id = existingId >= 0 && normalizeId(row[existingId]);
+      if (!id) return;
+      if (existing.has(id)) throw new Error('Hay UUID duplicados en ID Ventas.');
+      existing.set(id, index + 2);
+    });
+    const usedRows = new Set();
+    const usedIds = new Set();
+    const updates = [];
+    manifest.rows.forEach(function(entry) {
+      const id = normalizeId(entry.uuid);
+      const row = grid[entry.row - 2];
+      if (!Number.isSafeInteger(entry.row) || !row || usedRows.has(entry.row) || usedIds.has(id) ||
+          !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id) ||
+          !entry.subscription || dateValue(row[date]) !== entry.date ||
+          String(row[subscription] || '').trim() !== entry.subscription ||
+          String(row[seller] || '') !== entry.seller || String(row[team] || '') !== entry.team) {
+        throw new Error('El corte cambió o contiene una identidad ambigua.');
+      }
+      const saved = existingId >= 0 ? normalizeId(row[existingId]) : '';
+      if ((saved && saved !== id) || (existing.has(id) && existing.get(id) !== entry.row)) {
+        throw new Error('El UUID ya está asociado a otra identidad.');
+      }
+      usedRows.add(entry.row);
+      usedIds.add(id);
+      if (!saved) updates.push({ row: entry.row, id: id });
+    });
+    if (!preview) {
+      if (existingId < 0) sheet.getRange(1, identityColumn + 1).setValue('ID Venta');
+      updates.forEach(function(update) { sheet.getRange(update.row, identityColumn + 1).setValue(update.id); });
+      SpreadsheetApp.flush();
+      manifest.rows.forEach(function(entry) {
+        if (normalizeId(sheet.getRange(entry.row, identityColumn + 1).getValue()) !== normalizeId(entry.uuid)) {
+          throw new Error('Verificación incompleta. Reintentar con el mismo manifiesto.');
+        }
+      });
+    }
+    return { rows: manifest.rows.length, pending: updates.length, preview: preview };
+  } finally {
+    lock.releaseLock();
   }
 }
