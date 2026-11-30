@@ -1002,3 +1002,69 @@ function completarValorAutoFila(fila) {
     hoja.getRange(fila, valorAutoColumn).setValue(resultado.precio);
   }
 }
+
+// Operator-only UUID backfill. It is deliberately absent from doPost/doGet.
+// The caller supplies the original, approved manifest from private storage.
+function bindHistoricalSaleUuids(ss, manifest, preview) {
+  if (!manifest || manifest.spreadsheetId !== ss.getId() || !Array.isArray(manifest.rows) ||
+      !manifest.rows.length || typeof preview !== 'boolean') throw new Error('Lote histórico inválido.');
+  const lock = LockService.getScriptLock();
+  lock.waitLock(30000);
+  try {
+    const sheet = ss.getSheetByName(SHEETS.DESTINO);
+    if (!sheet) throw new Error('Falta la hoja ID Ventas.');
+    const grid = sheet.getDataRange().getValues();
+    const headers = grid.shift();
+    const columns = ['Fecha', 'N° Suscripción', 'Vendedor', 'Equipo de Venta', 'ID Venta'].map(function(name) {
+      if (headers.filter(function(header) { return key(header) === key(name); }).length > 1) {
+        throw new Error('Encabezado histórico ambiguo.');
+      }
+      return headerIndex(headers, [name]);
+    });
+    const [date, subscription, seller, team, existingId] = columns;
+    if (columns.slice(0, 4).some(function(column) { return column < 0; })) throw new Error('Faltan columnas del corte.');
+    const identityColumn = existingId < 0 ? headers.length : existingId;
+    const normalizeId = function(value) { return String(value || '').trim().toLowerCase(); };
+    const existing = new Map();
+    grid.forEach(function(row, index) {
+      const id = existingId >= 0 && normalizeId(row[existingId]);
+      if (!id) return;
+      if (existing.has(id)) throw new Error('Hay UUID duplicados en ID Ventas.');
+      existing.set(id, index + 2);
+    });
+    const usedRows = new Set();
+    const usedIds = new Set();
+    const updates = [];
+    manifest.rows.forEach(function(entry) {
+      const id = normalizeId(entry.uuid);
+      const row = grid[entry.row - 2];
+      if (!Number.isSafeInteger(entry.row) || !row || usedRows.has(entry.row) || usedIds.has(id) ||
+          !/^[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12}$/.test(id) ||
+          !entry.subscription || dateValue(row[date]) !== entry.date ||
+          String(row[subscription] || '').trim() !== entry.subscription ||
+          String(row[seller] || '') !== entry.seller || String(row[team] || '') !== entry.team) {
+        throw new Error('El corte cambió o contiene una identidad ambigua.');
+      }
+      const saved = existingId >= 0 ? normalizeId(row[existingId]) : '';
+      if ((saved && saved !== id) || (existing.has(id) && existing.get(id) !== entry.row)) {
+        throw new Error('El UUID ya está asociado a otra identidad.');
+      }
+      usedRows.add(entry.row);
+      usedIds.add(id);
+      if (!saved) updates.push({ row: entry.row, id: id });
+    });
+    if (!preview) {
+      if (existingId < 0) sheet.getRange(1, identityColumn + 1).setValue('ID Venta');
+      updates.forEach(function(update) { sheet.getRange(update.row, identityColumn + 1).setValue(update.id); });
+      SpreadsheetApp.flush();
+      manifest.rows.forEach(function(entry) {
+        if (normalizeId(sheet.getRange(entry.row, identityColumn + 1).getValue()) !== normalizeId(entry.uuid)) {
+          throw new Error('Verificación incompleta. Reintentar con el mismo manifiesto.');
+        }
+      });
+    }
+    return { rows: manifest.rows.length, pending: updates.length, preview: preview };
+  } finally {
+    lock.releaseLock();
+  }
+}
